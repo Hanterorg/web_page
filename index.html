@@ -2,28 +2,261 @@
 <html lang="ru">
 <head>
     <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="theme-color" content="#000000">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="format-detection" content="telephone=no">
     <title>♥♂♥</title>
     <link rel="stylesheet" href="style.css">
     <link rel="icon" href="images/favicon.ico" type="image/x-icon">
 </head>
 <body>
 
-    <audio id="sound" src="sounds/sound.mp3"></audio>
-
-    <div class="container" id="container">
-        <img src="images/image1.jpg" class="image" id="image1" alt="">
-        <img src="images/image2.jpg" class="image" id="image2" alt="">
+    <div class="container" id="container" role="button" tabindex="0"
+         aria-label="Показать следующее фото">
+        <img src="images/main.webp" class="image show" id="imageA" alt=""
+             draggable="false" fetchpriority="high">
+        <img class="image" id="imageB" alt="" draggable="false">
     </div>
 
     <script>
-        const container = document.getElementById("container");
-        const sound = document.getElementById("sound");
+        // ---------------------------------------------------------------------
+        //  Как добавить новые файлы
+        //  ────────────────────────
+        //  Просто клади файлы рядом, сохраняя нумерацию без пропусков:
+        //      images/poop3.webp, images/poop4.webp, ...
+        //      sounds/music3.ogg, sounds/music4.ogg, ...
+        //
+        //  Страница сама найдёт все файлы до первого отсутствующего номера
+        //  (лимит — 50 штук каждого типа) и будет листать их по кругу.
+        //  Фото и звуки листаются независимо друг от друга.
+        //
+        //  Форматы: изображения — WebP, звук — Ogg Vorbis.
+        // ---------------------------------------------------------------------
+        const PHOTO_DIR = "images/";
+        const PHOTO_PREFIX = "poop";
+        const PHOTO_EXT = "webp";
 
-        container.addEventListener("click", () => {
-            sound.currentTime = 0;
-            sound.play();
-            container.classList.add("show-second");
+        const SOUND_DIR = "sounds/";
+        const SOUND_PREFIX = "music";
+        const SOUND_EXT = "ogg";
+
+        const MAX_FILES = 50;
+        const PROBE_TIMEOUT = 5000;
+
+        const photoUrl = (i) => `${PHOTO_DIR}${PHOTO_PREFIX}${i}.${PHOTO_EXT}`;
+        const soundUrl = (i) => `${SOUND_DIR}${SOUND_PREFIX}${i}.${SOUND_EXT}`;
+
+        // Первые файлы нужны сразу — они уже точно есть на сайте.
+        const photos = [photoUrl(1)];
+        const sounds = [soundUrl(1)];
+
+        const container = document.getElementById("container");
+        const frames = [
+            document.getElementById("imageA"),
+            document.getElementById("imageB")
+        ];
+
+        let clicks = 0;        // счётчик для фотографий
+        let activeFrame = 0;   // какой слой сейчас видим
+        let soundStep = 0;     // счётчик для звуков
+
+        // ---------------------------------------------------------------------
+        //  Звук
+        // ---------------------------------------------------------------------
+        const audioCache = new Map();
+        const warmedSounds = new Set();
+
+        function getAudio(url) {
+            let audio = audioCache.get(url);
+
+            if (!audio) {
+                audio = new Audio();
+                audio.preload = "none";
+                audio.src = url;
+                audioCache.set(url, audio);
+            }
+
+            return audio;
+        }
+
+        // Заранее загружаем трек, который понадобится следующим.
+        function warmSound(url) {
+            if (!url || warmedSounds.has(url)) {
+                return;
+            }
+
+            warmedSounds.add(url);
+
+            const audio = getAudio(url);
+            audio.preload = "auto";
+            audio.load();
+        }
+
+        function playNextSound() {
+            if (!sounds.length) {
+                return;
+            }
+
+            const index = soundStep % sounds.length;
+            const url = sounds[index];
+            const audio = getAudio(url);
+
+            // Предыдущий трек ставим на паузу и отматываем в начало.
+            audioCache.forEach((other, otherUrl) => {
+                if (otherUrl !== url) {
+                    other.pause();
+                    if (other.readyState > 0) {
+                        other.currentTime = 0;
+                    }
+                }
+            });
+
+            if (audio.readyState > 0) {
+                audio.currentTime = 0;
+            }
+
+            const playback = audio.play();
+            if (playback) {
+                playback.catch(() => {});
+            }
+
+            // Следующее нажатие включит следующий трек по кругу.
+            soundStep = index + 1;
+            warmSound(sounds[soundStep % sounds.length]);
+        }
+
+        // ---------------------------------------------------------------------
+        //  Фото
+        // ---------------------------------------------------------------------
+        function showNextPhoto() {
+            if (!photos.length) {
+                return;
+            }
+
+            const src = photos[clicks % photos.length];
+            const current = frames[activeFrame];
+            const next = frames[1 - activeFrame];
+
+            next.src = src;
+            next.classList.add("show");
+            current.classList.remove("show");
+
+            activeFrame = 1 - activeFrame;
+            clicks++;
+        }
+
+        // ---------------------------------------------------------------------
+        //  Автопоиск файлов
+        // ---------------------------------------------------------------------
+        function preloadImage(url) {
+            const image = new Image();
+            image.src = url;
+        }
+
+        function imageExists(url) {
+            return new Promise((resolve) => {
+                const image = new Image();
+                image.onload = () => resolve(true);
+                image.onerror = () => resolve(false);
+                image.src = url;
+            });
+        }
+
+        // Проверка звука без скачивания: HEAD-запрос на сервере,
+        // а для локального file:// — чтение метаданных через <audio>.
+        async function soundExists(url) {
+            if (location.protocol !== "file:") {
+                try {
+                    const response = await fetch(url, {
+                        method: "HEAD",
+                        cache: "no-store"
+                    });
+
+                    if (response.ok) {
+                        const type = (response.headers.get("content-type") || "").toLowerCase();
+                        return !type.startsWith("text/html");
+                    }
+
+                    if (response.status === 404 || response.status === 410) {
+                        return false;
+                    }
+                } catch (error) {
+                    // HEAD недоступен — проверяем через <audio>.
+                }
+            }
+
+            return probeAudio(url);
+        }
+
+        function probeAudio(url) {
+            return new Promise((resolve) => {
+                const audio = new Audio();
+                let timer = 0;
+
+                const finish = (exists) => {
+                    clearTimeout(timer);
+                    audio.onloadedmetadata = null;
+                    audio.onerror = null;
+                    resolve(exists);
+                };
+
+                audio.onloadedmetadata = () => finish(true);
+                audio.onerror = () => finish(false);
+                audio.preload = "metadata";
+                audio.src = url;
+                timer = setTimeout(() => finish(false), PROBE_TIMEOUT);
+            });
+        }
+
+        async function discoverPhotos() {
+            for (let i = 2; i <= MAX_FILES; i++) {
+                const url = photoUrl(i);
+                if (!(await imageExists(url))) {
+                    break;
+                }
+                photos.push(url);
+            }
+        }
+
+        async function discoverSounds() {
+            for (let i = 2; i <= MAX_FILES; i++) {
+                const url = soundUrl(i);
+                if (!(await soundExists(url))) {
+                    break;
+                }
+                sounds.push(url);
+            }
+
+            // Если пользователь успел кликнуть до конца поиска —
+            // догреваем тот трек, который сейчас следующий по кругу.
+            warmSound(sounds[soundStep % sounds.length]);
+        }
+
+        // ---------------------------------------------------------------------
+        //  Запуск
+        // ---------------------------------------------------------------------
+        function activate() {
+            playNextSound();
+            showNextPhoto();
+        }
+
+        container.addEventListener("click", activate);
+        container.addEventListener("keydown", (event) => {
+            if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                activate();
+            }
         });
+
+        // Первый кадр и первый звук нужны сразу.
+        preloadImage(photos[0]);
+        warmSound(sounds[0]);
+
+        discoverPhotos();
+        discoverSounds();
     </script>
 
 </body>
